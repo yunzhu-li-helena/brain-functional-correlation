@@ -1,0 +1,147 @@
+args=(commandArgs(TRUE))
+job = as.numeric(gsub("\\job=", "", args))
+
+library(corrplot)
+library(Matrix)
+library(devtools)
+library(ACAT)
+library(foreach)
+library(doParallel)
+
+ncores = 10#Sys.getenv("SLURM_CPUS_PER_TASK") 
+registerDoParallel(cores=ncores)# Shows the number of Parallel Workers to be used
+
+subjList = c("103818", "105923", "149741", "187547", "562345", "111312", "115320", "125525", "151526", "177746", 
+             "185442", "192439", "194140", "195041", "200109", "200614", "204521", "250427", "287248", "433839", "599671", "601127")
+subjIndex =((job-1)*10+1):(job*10)
+subject1 = subjList[subjIndex]
+
+atlas <- readRDS("/gpfs/fs0/scratch/j/junpark/helenali/SCRATCH/ACAT/SubjectRDS/atlas.rds")
+
+ind1 <- unique(atlas$data$cortex_left)
+ind2 <- unique(atlas$data$cortex_right)
+
+estim_sigma1 <- function(X,
+                         k = NA,
+                         method = c("LN", "MAD"),
+                         center = "TRUE") {
+  
+  method <- match.arg(method, c("LN","MAD","ln","mad", "Ln","Mad"), several.ok = T)[1]
+  method <- tolower(method)
+  
+  
+  if(sum(sapply(X, is.numeric)) < ncol(X)){
+    stop("all the variables must be numeric")
+  }
+  
+  if(center == "TRUE"){
+    X <- scale(X,scale=F)
+  }
+  
+  n = nrow(X) 
+  p = ncol(X)
+  svdX = svd(X)
+  
+  # infer unspecified choices
+  if(method == "ln" & is.na(k)){
+    warning("Since you did not specify k, k was estimated using the FactoMineR estim_ncp function")
+    k <- estim_ncp(X, scale = F)$ncp
+    print(paste("k = ", k))    
+  } 
+  
+  if(center == "TRUE") {
+    N <- (n-1)
+  } else {
+    N <- n
+  }
+  
+  if((k >= min(N, p))&(method == "ln")){   
+    stop("the number k specified has to be smaller than the minimum of the number of rows or columns")
+  }
+  
+  # Begin
+  if (method == "ln"){
+    
+    if(k == 0){
+      sigma = sqrt(sum(svdX$d^2)/(N*p))
+    } else {                          
+      sigma <- sqrt(sum(svdX$d[-c(1:k)]^2)/(N*p  - N*k - p*k + k^2))
+    }
+  } else {
+    beta <- min(n,p)/max(n,p)
+    lambdastar <- sqrt( 2*(beta + 1) + 8*beta/((beta + 1 + (sqrt(beta^2 + 14*beta + 1)))))
+    wbstar <- 0.56*beta^3 - 0.95*beta^2 + 1.82*beta + 1.43
+    sigma <-  median(svdX$d)/(sqrt(max(n,p)) *(lambdastar/wbstar))
+  }
+  
+  return(sigma)
+}
+
+
+# Getting rid of effect size
+SoftThres1 <- function(X, Thres=NULL) {
+  
+  svdx <- svd(X)
+  if (is.null(Thres)) {
+    tau_x <- estim_sigma1(X, method="MAD")
+    Thres <- tau_x*(sqrt(dim(X)[1]) + sqrt(dim(X)[2]))
+  }else{
+    tau_x <- Thres/(sqrt(dim(X)[1]) + sqrt(dim(X)[2]))
+  }
+  S=svdx$u%*%diag(pmax(svdx$d - Thres,0))%*%t(svdx$v)
+  rank=sum(svdx$d >= Thres)
+  return(list(S=S,rank=rank, Thres=Thres,tau_hat=tau_x))
+}
+
+
+# Get data matrix of specific regions
+r_data <- function(file, region) {
+  if(region %in% ind1){
+    index = which(atlas$data$cortex_left == region)
+    region_data = t(file$data$cortex_left[index, 701:1200])
+  }
+  else if(region %in% ind2){
+    index = which(atlas$data$cortex_right == region)
+    region_data = t(file$data$cortex_right[index, 701:1200])
+  }
+  else{
+    stop("Region not found in either ind1 or ind2")
+  }
+  return(region_data)
+}
+
+
+# Correlation between two regions
+# scale first, then threshold, then correlation
+thres_cor <- function(X, Y){
+  avgX = rowMeans(X)
+  avgY = rowMeans(Y)
+  corr = cor(avgX, avgY)
+  return(corr)
+}
+
+
+
+GlobalFunctions = ls(globalenv())
+
+results=foreach(subj = 1:10, .export = GlobalFunctions)%dopar% {
+  data = readRDS(paste0("/gpfs/fs0/scratch/j/junpark/helenali/SCRATCH/ACAT/SubjectRDS/testsubject", subject1[subj], ".rds"))
+  cor_m = matrix(0, nrow = 360, ncol = 360)
+  
+  # Right and Left
+  for (s1 in 1:360){
+    for(s2 in 1:360){
+      X = r_data(data, s1)
+      Y = r_data(data, s2)
+      corr = thres_cor(X, Y)
+      cor_m[s1, s2] = corr
+    }
+  }
+  
+  list(corr = cor_m)
+}
+
+setwd("/gpfs/fs0/scratch/j/junpark/helenali/SCRATCH/ACAT/TradResults/NoThreshold")
+for(i in 1:10){
+  saveRDS(results[[i]][[1]], paste0("tradRE_corr_subj_",subject1[i],".rds"))
+}
