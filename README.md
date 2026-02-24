@@ -18,9 +18,6 @@ Implements correlation aggregation using **ACAT**. Each subfolder corresponds to
 - **`With Distance kNN/`**  
   ACAT aggregation with **distance-based k-nearest-neighbors (kNN)** weighting/selection.
 
-- **`With Soft Thresholding/`**  
-  ACAT aggregation with **soft thresholding**.
-
 Each subfolder contains scripts to:
 - compute correlation/association statistics for ROI pairs,
 - apply the folder’s specific weighting/thresholding rule,
